@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>羊羊得亿-薅羊毛</title>
+  <link rel="stylesheet" href="css/style.css?v=rank28" />
+</head>
+<body>
+  <div id="app">
+    <div id="stage">
+      <canvas id="game"></canvas>
+
+      <div id="hud" class="hud">
+        <div class="hud-top">
+          <div class="vault">
+            <span class="label" id="levelLabel">第 1 关</span>
+            <strong id="levelTitle">两路开门</strong>
+          </div>
+          <button class="wealth-chip" id="wealthChip" type="button">
+            <span class="wealth-circle" id="wealthCircle"></span>
+            <span>
+              <small>洋洋财富圈</small>
+              <b id="wealthName">平民羊</b>
+              <small id="wealthRange">800以下</small>
+            </span>
+          </button>
+        </div>
+        <div class="progress-wrap">
+          <div class="stat-row">
+            <span>剩余步数 <b id="stepsText">4</b></span>
+            <span>已救回 <b id="savedText">0/2</b></span>
+            <span>奖金 <b id="vaultText">0</b></span>
+          </div>
+          <p id="hintText" class="hint-text">前面的羊不走，后面的出不去。两扇门都要开，先救靠门的羊。</p>
+        </div>
+        <div class="marquee" id="circleMarquee">
+          <span class="marquee-label">喜报</span>
+          <div class="marquee-track">
+            <div class="marquee-inner" id="marqueeInner"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="bottomBar" class="bottom-bar">
+        <div class="navs">
+          <button id="restartBtn" class="nav-btn" type="button">重来</button>
+          <button id="hintBtn" class="nav-btn gold" type="button">提示</button>
+          <button id="undoBtn" class="nav-btn" type="button">撤销</button>
+          <button id="quizBtn" class="nav-btn" type="button">测本命羊</button>
+        </div>
+      </div>
+
+      <div id="circleScreen" class="overlay page-screen circle-screen hidden">
+        <div class="page-top">
+          <button id="closeCircleBtn" class="page-back" type="button">返回</button>
+          <h3>洋洋财富圈</h3>
+        </div>
+        <p id="circleLead" class="page-lead"></p>
+        <div id="circleGrid" class="wealth-grid"></div>
+      </div>
+
+      <div id="foldScreen" class="overlay page-screen hidden">
+        <div class="page-top">
+          <button id="backFoldBtn" class="page-back" type="button">返回羊圈</button>
+          <h3 id="foldTitle">平民羊羊圈</h3>
+        </div>
+        <div id="foldScene" class="fold-scene">
+          <div class="fold-banner" id="foldBanner">平民羊圈</div>
+          <div class="fold-fence"></div>
+          <div id="foldFlock" class="fold-flock"></div>
+          <p id="foldTalk" class="fold-talk">点一点圈里的羊，听听它们在说什么。</p>
+        </div>
+        <div class="show-meta">
+          <h4 id="foldName">平民羊</h4>
+          <p id="foldRange">财富区间：800以下</p>
+          <p class="crowd-line">羊圈人数 <b id="foldCrowd">0</b></p>
+          <p id="foldStatus"></p>
+          <p id="foldIntro"></p>
+        </div>
+        <div class="fold-box">
+          <h4>今日圈里见闻</h4>
+          <p id="foldNews"></p>
+          <button id="foldBlessBtn" class="primary-btn" type="button">听听本圈口彩</button>
+          <p id="foldBless" class="fold-bless"></p>
+        </div>
+        <div class="fold-box fold-rank">
+          <h4>本圈排行榜</h4>
+          <p class="fold-rank-note">只排前10名</p>
+          <ol id="foldRankList" class="fold-rank-list"></ol>
+        </div>
+      </div>
+
+      <div id="startScreen" class="overlay start-screen">
+        <div class="lantern left"></div>
+        <div class="lantern right"></div>
+        <p class="year-tag">2027 丁未羊年</p>
+        <h1>羊羊得亿</h1>
+        <h2>- 拯救羊群 -</h2>
+        <p class="tagline">点开门，点小羊，躲开追来的狼，把羊群一只只救回福字羊圈。过关就继续往下闯，羊圈没有尽头。</p>
+        <div class="start-portrait" id="startPortrait">还没测本命羊，先领一份羊年好运</div>
+        <button id="startBtn" class="primary-btn" type="button">开始闯关</button>
+        <button id="startQuizBtn" class="ghost-btn" type="button">先测本命羊</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="modalRoot" class="modal-root hidden">
+    <div class="modal-card" id="modalCard"></div>
+  </div>
+
+  <div id="adRoot" class="ad-root hidden" hidden>
+    <div class="ad-card">
+      <p class="ad-kicker">激励视频广告位</p>
+      <h3>看完广告，领取提示锦囊</h3>
+      <div class="ad-slot" id="adSlot">
+        <b>广告播放区</b>
+        <span id="adStatus">上线接入流量主后，这里播放真实广告</span>
+      </div>
+      <p class="ad-note">现在还没上线，先用这个位置占住。看完后会发 1 个提示锦囊。</p>
+      <div class="modal-actions">
+        <button class="primary-btn" id="adClaimBtn" type="button" disabled>看完后领取</button>
+        <button class="ghost-btn" id="adCloseBtn" type="button">先不看</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/config.js?v=rank28"></script>
+  <script src="js/levels.js?v=rank28"></script>
+  <script src="js/game.js?v=rank28"></script>
+</body>
+</html>
