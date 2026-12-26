@@ -1,0 +1,9 @@
+{
+  "deviceOrientation": "portrait",
+  "showStatusBar": false,
+  "openDataContext": "open-data",
+  "officialPrivacyAuthorizationShowingGap": 10,
+  "networkTimeout": {
+    "request": 10000
+  }
+}
