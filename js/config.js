@@ -848,6 +848,46 @@ YYDY.todayKey = function () {
   return d.getFullYear() + "-" + (d.getMonth() + 1) + "-" + d.getDate();
 };
 
+YYDY.SIGN_REWARDS = [260, 380, 520, 680, 880, 1180, 1880];
+
+YYDY.DAILY_DIVIDEND = {
+  Y1: 120,
+  Y2: 180,
+  Y3: 260,
+  Y4: 380,
+  Y5: 520,
+  Y6: 720,
+  Y7: 1000,
+  Y8: 1400,
+  Y9: 1900,
+  Y10: 2600,
+  Y11: 3600,
+  Y12: 5000
+};
+
+YYDY.dailyDividendOf = function (money) {
+  const rank = YYDY.wealthOf(money || 0);
+  return YYDY.DAILY_DIVIDEND[rank.id] || 120;
+};
+
+YYDY.nextWealthOf = function (money) {
+  const m = money || 0;
+  for (let i = 0; i < YYDY.WEALTH.length; i++) {
+    if (m < YYDY.WEALTH[i].min) {
+      return { next: YYDY.WEALTH[i], need: YYDY.WEALTH[i].min - m };
+    }
+  }
+  return null;
+};
+
+YYDY.DAILY_TASKS = [
+  { id: "rescue", title: "今日救回 6 只小羊", desc: "每送 1 只小羊进福字羊圈都会累计进度", target: 6, reward: 220 },
+  { id: "win", title: "今日成功过 2 关", desc: "躲开狼群把羊群全救出，稳步冲刺下一圈", target: 2, reward: 420 },
+  { id: "visit", title: "逛羊圈听本圈口彩", desc: "进入任意已解锁羊圈，点一次「听听本圈口彩」", target: 1, reward: 180 }
+];
+
+YYDY.DAILY_ALL_BONUS = 360;
+
 YYDY.circleTickerLine = function (name, rank, kind) {
   const circle = rank.name + "圈";
   const n = Number(String(rank.id).replace("Y", "")) || 1;

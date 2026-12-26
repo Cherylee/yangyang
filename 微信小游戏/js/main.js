@@ -43,6 +43,7 @@
     foldScroll: 0,
     foldMaxScroll: 0,
     modal: null,
+    panel: null,
     quizStep: 0,
     quizAnswers: [],
     hits: [],
@@ -50,7 +51,16 @@
     privacyResolve: null,
     rankReady: false,
     rankNeedAuth: false,
-    rankBox: null
+    rankMode: "all",
+    rankPrevScene: "start",
+    rankBox: null,
+    signCount: 0,
+    lastSignDay: "",
+    dividendDay: "",
+    totalSignDays: 0,
+    daily: { day: "", wins: 0, rescued: 0, visitedFold: false, claimed: {}, bonusClaimed: false },
+    toast: "",
+    toastUntil: 0
   };
 
   const RANK_KEY = "yydy_money";
@@ -60,6 +70,77 @@
 
   function currentLevel() {
     return YYDY.getLevel(state.levelIndex);
+  }
+
+  function showToast(msg) {
+    state.toast = msg;
+    state.toastUntil = Date.now() + 2400;
+  }
+
+  function ensureDailyState() {
+    const today = YYDY.todayKey();
+    let changed = false;
+    if (!state.daily || state.daily.day !== today) {
+      state.daily = {
+        day: today,
+        wins: 0,
+        rescued: 0,
+        visitedFold: false,
+        claimed: {},
+        bonusClaimed: false
+      };
+      changed = true;
+    }
+    if (state.signCount >= 7 && state.lastSignDay !== today) {
+      state.signCount = 0;
+      changed = true;
+    }
+    if (changed) save();
+  }
+
+  function canSignToday() {
+    ensureDailyState();
+    return state.lastSignDay !== YYDY.todayKey();
+  }
+
+  function canClaimDividend() {
+    ensureDailyState();
+    return state.dividendDay !== YYDY.todayKey();
+  }
+
+  function hasDailyNotice() {
+    return canSignToday() || canClaimDividend();
+  }
+
+  function taskProgress(taskId) {
+    ensureDailyState();
+    if (taskId === "rescue") return state.daily.rescued || 0;
+    if (taskId === "win") return state.daily.wins || 0;
+    if (taskId === "visit") return state.daily.visitedFold ? 1 : 0;
+    return 0;
+  }
+
+  function allTasksClaimed() {
+    ensureDailyState();
+    return YYDY.DAILY_TASKS.every(function (task) {
+      return !!(state.daily.claimed && state.daily.claimed[task.id]);
+    });
+  }
+
+  function claimableTaskCount() {
+    ensureDailyState();
+    let count = 0;
+    YYDY.DAILY_TASKS.forEach(function (task) {
+      if (!(state.daily.claimed && state.daily.claimed[task.id]) && taskProgress(task.id) >= task.target) {
+        count += 1;
+      }
+    });
+    if (allTasksClaimed() && !state.daily.bonusClaimed) count += 1;
+    return count;
+  }
+
+  function hasTaskNotice() {
+    return claimableTaskCount() > 0;
   }
 
   function loadSave() {
@@ -72,7 +153,13 @@
       state.hintItems = data.hintItems == null ? 1 : Math.max(0, data.hintItems);
       state.firstStepHelpUsed = !!data.firstStepHelpUsed;
       state.hitDifficulty = !!data.hitDifficulty;
+      state.signCount = Math.max(0, Math.min(7, data.signCount || 0));
+      state.lastSignDay = data.lastSignDay || "";
+      state.dividendDay = data.dividendDay || "";
+      state.totalSignDays = Math.max(0, data.totalSignDays || 0);
+      state.daily = data.daily || { day: "", wins: 0, rescued: 0, visitedFold: false, claimed: {}, bonusClaimed: false };
     } catch (e) {}
+    ensureDailyState();
   }
 
   function save() {
@@ -83,7 +170,12 @@
       outfits: state.outfits,
       hintItems: state.hintItems,
       firstStepHelpUsed: state.firstStepHelpUsed,
-      hitDifficulty: state.hitDifficulty
+      hitDifficulty: state.hitDifficulty,
+      signCount: state.signCount,
+      lastSignDay: state.lastSignDay,
+      dividendDay: state.dividendDay,
+      totalSignDays: state.totalSignDays,
+      daily: state.daily
     });
   }
 
@@ -93,7 +185,8 @@
         score: state.money,
         update_time: Math.floor(Date.now() / 1000)
       },
-      money: state.money
+      money: state.money,
+      level: state.levelIndex + 1
     });
   }
 
@@ -123,18 +216,40 @@
     sharedCanvas = openDataContext.canvas;
   }
 
-  function refreshFriendRank() {
+  function rankBoxHeight() {
+    if (state.scene === "rank") {
+      return Math.min(494, Math.max(320, state.h - state.safeBottom - 68 - (state.safeTop + 94)));
+    }
+    return 494;
+  }
+
+  function refreshFriendRank(mode) {
     ensureOpenData();
     if (!openDataContext || !sharedCanvas) return;
-    const item = YYDY.WEALTH.find(function (rank) { return rank.id === state.foldRankId; }) || YYDY.WEALTH[0];
+    const activeMode = mode || (state.scene === "rank" ? state.rankMode : "circle");
+    const item = state.scene === "fold"
+      ? (YYDY.WEALTH.find(function (rank) { return rank.id === state.foldRankId; }) || YYDY.WEALTH[0])
+      : YYDY.wealthOf(state.money);
+    const boxH = rankBoxHeight();
     sharedCanvas.width = Math.floor((state.w - 24) * state.dpr);
-    sharedCanvas.height = Math.floor(494 * state.dpr);
+    sharedCanvas.height = Math.floor(boxH * state.dpr);
     openDataContext.postMessage({
       command: "refresh",
+      mode: activeMode,
       rankMin: item.min,
       rankMax: item.max,
-      selfMoney: state.money
+      selfMoney: state.money,
+      selfLevel: state.levelIndex + 1
     });
+  }
+
+  function addMoney(amount) {
+    const prevRank = YYDY.wealthOf(state.money);
+    state.money += Math.max(0, Math.floor(amount || 0));
+    const nextRank = YYDY.wealthOf(state.money);
+    if (state.tickerRankId && state.tickerRankId !== nextRank.id) fillMarquee(nextRank.id);
+    if (state.rankReady) uploadRankScore();
+    return { prevRank: prevRank, nextRank: nextRank, upgraded: nextRank.id !== prevRank.id };
   }
 
   function showUserInfoButton(x, y, w, h) {
@@ -176,14 +291,14 @@
     }
   }
 
-  function prepareRankAuth() {
+  function prepareRankAuth(mode) {
     state.rankReady = false;
     state.rankNeedAuth = false;
     const startRank = function () {
       state.rankNeedAuth = false;
       state.rankReady = true;
       uploadRankScore();
-      refreshFriendRank();
+      refreshFriendRank(mode);
     };
     if (wx.requirePrivacyAuthorize) {
       wx.requirePrivacyAuthorize({
@@ -393,14 +508,13 @@
     }
     if (!state.sheep.length) {
       state.ended = true;
+      ensureDailyState();
       const reward = 80 + state.levelIndex * 14 + state.stepsLeft * 10;
-      state.money += reward;
       state.levelIndex += 1;
+      state.daily.wins = (state.daily.wins || 0) + 1;
+      const gain = addMoney(reward);
       save();
-      if (state.rankReady) uploadRankScore();
-      const rank = YYDY.wealthOf(state.money);
-      if (state.tickerRankId && state.tickerRankId !== rank.id) fillMarquee(rank.id);
-      showWin(reward);
+      showWin(reward, gain);
       return;
     }
     if (state.stepsLeft <= 0) {
@@ -422,6 +536,7 @@
     let x = sheep.x;
     let y = sheep.y;
     let moved = false;
+    let exited = false;
     while (true) {
       const nx = x + dir[0];
       const ny = y + dir[1];
@@ -429,6 +544,7 @@
         state.sheep = state.sheep.filter(function (s) { return s !== sheep; });
         state.saved += 1;
         moved = true;
+        exited = true;
         break;
       }
       if (blocked(nx, ny, false)) break;
@@ -439,6 +555,11 @@
     if (!moved) {
       state.history.pop();
       return;
+    }
+    if (exited) {
+      ensureDailyState();
+      state.daily.rescued = (state.daily.rescued || 0) + 1;
+      save();
     }
     sheep.x = x;
     sheep.y = y;
@@ -452,7 +573,7 @@
   }
 
   function tapBoard(px, py) {
-    if (!state.playing || state.ended || state.scene !== "play" || state.modal) return;
+    if (!state.playing || state.ended || state.scene !== "play" || state.modal || state.panel) return;
     const m = boardMetrics();
     const x = Math.floor((px - m.left) / m.size);
     const y = Math.floor((py - m.top) / m.size);
@@ -771,23 +892,55 @@
 
   function addHit(id, x, y, w, h, extra) {
     let hy = y;
-    if (state.scene === "fold" && !state.modal && y >= state.safeTop + 40) hy = y - state.foldScroll;
-    state.hits.push({ id: id, x: x, y: hy, w: w, h: h, extra: extra });
+    let hh = h;
+    if (state.scene === "fold" && !state.modal && !state.panel && y >= state.safeTop + 40) {
+      hy = y - state.foldScroll;
+      const topLimit = state.safeTop + 40;
+      if (hy + hh <= topLimit) return;
+      if (hy < topLimit) {
+        hh = hy + hh - topLimit;
+        hy = topLimit;
+      }
+    }
+    state.hits.push({ id: id, x: x, y: hy, w: w, h: hh, extra: extra });
   }
 
-  function drawButton(id, x, y, w, h, text, kind) {
+  function drawDot(x, y) {
+    ctx.fillStyle = "#e23b32";
+    ctx.beginPath();
+    ctx.arc(x, y, 5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#fff8ea";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  function drawButton(id, x, y, w, h, text, kind, fontSize) {
     if (kind === "gold") fillRound(x, y, w, h, 14, "#f0b429");
     else if (kind === "ghost") {
       ctx.strokeStyle = "#fff4dc";
       ctx.lineWidth = 2;
       roundRect(x, y, w, h, 14);
       ctx.stroke();
-    } else fillRound(x, y, w, h, 14, "#fff4dc");
-    ctx.fillStyle = kind === "ghost" ? "#fff4dc" : "#7a1d12";
-    ctx.font = "bold 16px " + FONT;
+    } else if (kind === "ghost-dark") {
+      ctx.strokeStyle = "#c4161c";
+      ctx.lineWidth = 2;
+      roundRect(x, y, w, h, 14);
+      ctx.stroke();
+    } else if (kind === "muted") {
+      fillRound(x, y, w, h, 14, "#e6d8be");
+    } else {
+      fillRound(x, y, w, h, 14, "#fff4dc");
+    }
+    if (kind === "ghost") ctx.fillStyle = "#fff4dc";
+    else if (kind === "ghost-dark") ctx.fillStyle = "#c4161c";
+    else if (kind === "muted") ctx.fillStyle = "#8a6a52";
+    else ctx.fillStyle = "#7a1d12";
+    const size = fontSize || 16;
+    ctx.font = "bold " + size + "px " + FONT;
     ctx.textAlign = "center";
-    ctx.fillText(text, x + w / 2, y + h / 2 + 6);
-    addHit(id, x, y, w, h);
+    ctx.fillText(text, x + w / 2, y + h / 2 + Math.round(size * 0.36));
+    if (id) addHit(id, x, y, w, h);
   }
 
   function hintMessage(level) {
@@ -847,24 +1000,48 @@
     }
   }
 
-  function showWin(reward) {
-    const rank = YYDY.wealthOf(state.money);
+  function showWin(reward, gain) {
+    const rank = (gain && gain.nextRank) || YYDY.wealthOf(state.money);
+    const nextGap = YYDY.nextWealthOf(state.money);
+    const lines = ["这一关通过，奖金 +" + formatMoney(reward) + "。"];
+    if (gain && gain.upgraded) {
+      lines.push("恭喜升入【" + rank.name + "】羊圈！每日红利涨至 " + formatMoney(YYDY.dailyDividendOf(state.money)) + "。");
+    } else if (nextGap) {
+      lines.push("当前 " + rank.name + "，再攒 " + formatMoney(nextGap.need) + " 进【" + nextGap.next.name + "】。");
+    } else {
+      lines.push("你已坐稳【得亿羊】圈，继续冲击好友榜最高财富。");
+    }
+    const buttons = [{ id: "next", text: "继续第 " + (state.levelIndex + 1) + " 关", kind: "gold" }];
+    if (claimableTaskCount() > 0) {
+      lines.push("今日任务已有新奖励可领！");
+      buttons.push({ id: "winTasks", text: "领今日任务奖励", kind: "ghost-dark" });
+    }
     state.modal = {
       title: "羊群救回来了",
-      lines: ["这一关通过，奖金 " + formatMoney(reward) + "。当前是 " + rank.name + "。"],
-      buttons: [{ id: "next", text: "继续下一关", kind: "gold" }]
+      lines: lines,
+      buttons: buttons
     };
   }
 
   function showLose(reason) {
     state.hitDifficulty = true;
     save();
+    const remain = Math.max(0, state.totalSheep - state.saved);
+    const tail = remain === 1 ? "，就差最后 1 只！" : "。";
     const helpLine = state.firstStepHelpUsed
-      ? "可以重来，重来后还能再看提示。"
+      ? "换个顺序再试，重来后还能再看提示。"
       : "可以重来。第一次卡住时，提示会帮你标出下一步。";
+    const nextGap = YYDY.nextWealthOf(state.money);
+    const gapLine = nextGap
+      ? "再攒 " + formatMoney(nextGap.need) + " 就能解锁【" + nextGap.next.name + "】羊圈。"
+      : "当前已是得亿羊圈，破了这关再冲好友榜。";
     state.modal = {
       title: "这关没救成",
-      lines: [reason + "。" + helpLine],
+      lines: [
+        reason + "。本关已救回 " + state.saved + "/" + state.totalSheep + " 只" + tail,
+        helpLine,
+        gapLine
+      ],
       buttons: [
         { id: "retry", text: "重来本关", kind: "gold" },
         { id: "hintLose", text: "看提示再试", kind: "ghost-dark" }
@@ -902,7 +1079,7 @@
       title: "测本命羊 " + (state.quizStep + 1) + "/3",
       lines: [item.q, "纯娱乐小测，不收集生日、姓名或其他隐私。"],
       buttons: item.options.map(function (op, index) {
-        return { id: "quiz", text: op.t, kind: "gold", extra: op.k, tall: true, index: index };
+        return { id: "quizOption", text: op.t, kind: "gold", extra: op.k, tall: true, index: index };
       })
     };
   }
@@ -919,7 +1096,75 @@
 
   function openWealth() {
     state.modal = null;
+    state.panel = null;
     state.scene = "circle";
+  }
+
+  function openSignPanel() {
+    ensureDailyState();
+    state.modal = null;
+    state.panel = "sign";
+  }
+
+  function openTasksPanel() {
+    ensureDailyState();
+    state.modal = null;
+    state.panel = "tasks";
+  }
+
+  function openRankPage(fromScene, mode) {
+    state.rankPrevScene = fromScene || (state.scene === "rank" ? state.rankPrevScene : state.scene) || "start";
+    state.rankMode = mode || "all";
+    state.modal = null;
+    state.panel = null;
+    state.scene = "rank";
+    prepareRankAuth(state.rankMode);
+  }
+
+  function claimSignAll() {
+    ensureDailyState();
+    const today = YYDY.todayKey();
+    let total = 0;
+    if (canSignToday()) {
+      const idx = Math.max(0, Math.min(6, state.signCount));
+      total += YYDY.SIGN_REWARDS[idx] || 260;
+      state.signCount = idx + 1;
+      state.lastSignDay = today;
+      state.totalSignDays += 1;
+    }
+    if (canClaimDividend()) {
+      total += YYDY.dailyDividendOf(state.money);
+      state.dividendDay = today;
+    }
+    if (total <= 0) return;
+    const gain = addMoney(total);
+    save();
+    if (gain.upgraded) showToast("领奖 +" + formatMoney(total) + "，升入" + gain.nextRank.name + "！");
+    else showToast("今日已领 +" + formatMoney(total) + " 奖金");
+  }
+
+  function claimTask(taskId) {
+    ensureDailyState();
+    const task = YYDY.DAILY_TASKS.find(function (t) { return t.id === taskId; });
+    if (!task) return;
+    if (state.daily.claimed && state.daily.claimed[taskId]) return;
+    if (taskProgress(taskId) < task.target) return;
+    state.daily.claimed = state.daily.claimed || {};
+    state.daily.claimed[taskId] = true;
+    const gain = addMoney(task.reward);
+    save();
+    if (gain.upgraded) showToast("任务 +" + formatMoney(task.reward) + "，升入" + gain.nextRank.name + "！");
+    else showToast("任务奖励 +" + formatMoney(task.reward));
+  }
+
+  function claimTaskBonus() {
+    ensureDailyState();
+    if (!allTasksClaimed() || state.daily.bonusClaimed) return;
+    state.daily.bonusClaimed = true;
+    const gain = addMoney(YYDY.DAILY_ALL_BONUS);
+    save();
+    if (gain.upgraded) showToast("全勤 +" + formatMoney(YYDY.DAILY_ALL_BONUS) + "，升入" + gain.nextRank.name + "！");
+    else showToast("今日全勤红包 +" + formatMoney(YYDY.DAILY_ALL_BONUS));
   }
 
   function showLockedCircle(item) {
@@ -928,7 +1173,7 @@
       title: "圈门还关着",
       lines: [
         item.name + "羊圈要金库到 " + formatMoney(item.min) + " 才开门。你现在有 " + formatMoney(state.money) + "，还差 " + formatMoney(need) + "。",
-        "先把后面的关过了，奖金够了就能进去听羊说话。"
+        "先把后面的关过了，或者领今日签到和任务奖金，攒够就能进圈。"
       ],
       buttons: [{ id: "lockedBack", text: "接着闯关", kind: "gold" }]
     };
@@ -947,7 +1192,8 @@
     state.foldScroll = 0;
     state.scene = "fold";
     state.modal = null;
-    prepareRankAuth();
+    state.panel = null;
+    prepareRankAuth("circle");
   }
 
   function fillMarquee(playerRankId) {
@@ -966,33 +1212,73 @@
   }
 
   function drawStart() {
+    ensureDailyState();
+    const rank = YYDY.wealthOf(state.money);
+    const nextGap = YYDY.nextWealthOf(state.money);
+    const top = state.safeTop;
+
     ctx.fillStyle = "#fff4dc";
     ctx.font = "14px " + FONT;
     ctx.textAlign = "center";
-    ctx.fillText("2027 丁未羊年", state.w / 2, state.safeTop + 70);
+    ctx.fillText("2027 丁未羊年", state.w / 2, top + 46);
     ctx.font = "bold 32px " + FONT;
-    ctx.fillText("羊羊得亿", state.w / 2, state.safeTop + 118);
+    ctx.fillText("羊羊得亿", state.w / 2, top + 90);
     ctx.font = "bold 20px " + FONT;
-    ctx.fillText("- 拯救羊群 -", state.w / 2, state.safeTop + 150);
-    ctx.font = "14px " + FONT;
-    const tag = wrapText("点开门，点小羊，躲开追来的狼，把羊群一只只救回福字羊圈。过关就继续往下闯，羊圈没有尽头。", state.w - 64);
+    ctx.fillText("- 拯救羊群 -", state.w / 2, top + 120);
+    ctx.font = "13px " + FONT;
+    const tag = wrapText("点开门，点小羊，躲开追来的狼，把羊群一只只救回福字羊圈。", state.w - 56);
     tag.forEach(function (line, i) {
-      ctx.fillText(line, state.w / 2, state.safeTop + 188 + i * 22);
+      ctx.fillText(line, state.w / 2, top + 150 + i * 20);
     });
     const portrait = state.portrait && YYDY.PORTRAITS[state.portrait]
       ? YYDY.PORTRAITS[state.portrait].name + " · " + YYDY.PORTRAITS[state.portrait].wish
       : "还没测本命羊，先领一份羊年好运";
     ctx.fillStyle = "#ffe7a3";
-    ctx.fillText(portrait, state.w / 2, state.safeTop + 250);
-    drawButton("start", 48, state.h * 0.58, state.w - 96, 48, "开始闯关", "gold");
-    drawButton("startQuiz", 48, state.h * 0.58 + 62, state.w - 96, 46, "先测本命羊", "ghost");
+    ctx.font = "13px " + FONT;
+    ctx.fillText(portrait, state.w / 2, top + 198);
+
+    const cardY = top + 216;
+    fillRound(24, cardY, state.w - 48, 56, 14, "#fff6e4");
+    drawRankSheep(54, cardY + 28, 40, rank.id);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#7a1d12";
+    ctx.font = "bold 14px " + FONT;
+    ctx.fillText("当前 " + rank.name + " · 金库 " + formatMoney(state.money), 84, cardY + 24);
+    ctx.fillStyle = "#c4161c";
+    ctx.font = "12px " + FONT;
+    ctx.fillText(
+      nextGap ? ("距【" + nextGap.next.name + "】还差 " + formatMoney(nextGap.need)) : "已登顶得亿羊圈 · 冲刺好友榜",
+      84,
+      cardY + 43
+    );
+    ctx.textAlign = "right";
+    ctx.fillStyle = "#8a4a2a";
+    ctx.font = "11px " + FONT;
+    ctx.fillText("羊圈 ›", state.w - 36, cardY + 32);
+    addHit("wealth", 24, cardY, state.w - 48, 56);
+
+    const startY = Math.max(cardY + 72, Math.floor(state.h * 0.49));
+    const startText = state.levelIndex > 0 ? ("继续第 " + (state.levelIndex + 1) + " 关") : "开始闯关 · 第 1 关";
+    drawButton("start", 32, startY, state.w - 64, 48, startText, "gold", 17);
+
+    const rowY = startY + 60;
+    const gap = 8;
+    const btnW = (state.w - 64 - gap * 2) / 3;
+    drawButton("openSign", 32, rowY, btnW, 42, "每日签到", "plain", 13);
+    if (hasDailyNotice()) drawDot(32 + btnW - 6, rowY + 6);
+    drawButton("openTasks", 32 + btnW + gap, rowY, btnW, 42, "今日任务", "plain", 13);
+    if (hasTaskNotice()) drawDot(32 + btnW * 2 + gap - 6, rowY + 6);
+    drawButton("openRank", 32 + (btnW + gap) * 2, rowY, btnW, 42, "好友排行", "plain", 13);
+
+    drawButton("startQuiz", 32, rowY + 54, state.w - 64, 42, state.portrait ? "查看我的羊年画像" : "先测本命羊", "ghost", 15);
   }
 
   function drawHud() {
     const level = currentLevel();
     const rank = YYDY.wealthOf(state.money);
     const top = state.safeTop;
-    fillRound(10, top, state.w * 0.46, 58, 14, "#fff6e4");
+    const leftW = state.w * 0.46;
+    fillRound(10, top, leftW, 58, 14, "#fff6e4");
     ctx.fillStyle = "#8a4a2a";
     ctx.font = "11px " + FONT;
     ctx.textAlign = "left";
@@ -1001,19 +1287,26 @@
     ctx.font = "bold 17px " + FONT;
     ctx.fillText(level.title, 20, top + 42);
 
-    fillRound(state.w * 0.46 + 18, top, state.w * 0.54 - 28, 58, 16, "#f6c453");
-    drawRankSheep(state.w * 0.46 + 46, top + 29, 42, rank.id);
+    fillRound(10 + leftW - 50, top + 6, 44, 18, 9, "#f3d7b0");
+    ctx.fillStyle = "#7a1d12";
+    ctx.font = "bold 10px " + FONT;
+    ctx.textAlign = "center";
+    ctx.fillText("‹ 首页", 10 + leftW - 28, top + 18);
+    addHit("goHome", 10 + leftW - 54, top, 54, 28);
+
+    fillRound(leftW + 18, top, state.w * 0.54 - 28, 58, 16, "#f6c453");
+    drawRankSheep(leftW + 46, top + 29, 42, rank.id);
     ctx.fillStyle = "#7a1d12";
     ctx.font = "11px " + FONT;
     ctx.textAlign = "left";
-    ctx.fillText("洋洋财富圈", state.w * 0.46 + 72, top + 18);
+    ctx.fillText("洋洋财富圈", leftW + 72, top + 18);
     ctx.font = "bold 15px " + FONT;
     ctx.fillStyle = "#8d0d14";
-    ctx.fillText(rank.name, state.w * 0.46 + 72, top + 36);
+    ctx.fillText(rank.name, leftW + 72, top + 36);
     ctx.font = "11px " + FONT;
     ctx.fillStyle = "#7a1d12";
-    ctx.fillText(YYDY.wealthRangeText(rank), state.w * 0.46 + 72, top + 52);
-    addHit("wealth", state.w * 0.46 + 18, top, state.w * 0.54 - 28, 58);
+    ctx.fillText(YYDY.wealthRangeText(rank), leftW + 72, top + 52);
+    addHit("wealth", leftW + 18, top, state.w * 0.54 - 28, 58);
 
     fillRound(10, top + 66, state.w - 20, 78, 14, "#fff6e4");
     const stats = [
@@ -1067,11 +1360,12 @@
       ["quiz", "测本命羊", "plain"]
     ];
     labels.forEach(function (item, i) {
-      drawButton(item[0], 10 + i * (w + gap), y, w, 42, item[1], item[2]);
+      drawButton(item[0], 10 + i * (w + gap), y, w, 42, item[1], item[2], 14);
     });
   }
 
   function drawCircle() {
+    ensureDailyState();
     fillRound(12, state.safeTop, 64, 32, 12, "#fff4dc");
     ctx.fillStyle = "#7a1d12";
     ctx.font = "bold 14px " + FONT;
@@ -1081,31 +1375,44 @@
     ctx.fillStyle = "#fff4dc";
     ctx.font = "bold 20px " + FONT;
     ctx.fillText("洋洋财富圈", state.w / 2, state.safeTop + 24);
+
     const current = YYDY.wealthOf(state.money);
+    const nextGap = YYDY.nextWealthOf(state.money);
     ctx.font = "12px " + FONT;
-    const lead = wrapText("当前 " + current.name + "，金库 " + formatMoney(state.money) + "。已经开门的羊圈可以进去逛逛，没开门的还要继续攒奖金。", state.w - 36);
+    const gapDesc = nextGap ? ("距【" + nextGap.next.name + "】还差 " + formatMoney(nextGap.need) + "。") : "已集齐全部羊圈！";
+    const lead = wrapText("当前 " + current.name + "，金库 " + formatMoney(state.money) + "。" + gapDesc, state.w - 32);
     lead.forEach(function (line, i) {
-      ctx.fillText(line, state.w / 2, state.safeTop + 52 + i * 18);
+      ctx.fillText(line, state.w / 2, state.safeTop + 50 + i * 17);
     });
+
+    const barY = state.safeTop + 86;
+    const barGap = 8;
+    const barW = (state.w - 24 - barGap * 2) / 3;
+    drawButton("openSign", 12, barY, barW, 34, "每日签到", "gold", 13);
+    if (hasDailyNotice()) drawDot(12 + barW - 6, barY + 6);
+    drawButton("openTasks", 12 + barW + barGap, barY, barW, 34, "今日任务", "plain", 13);
+    if (hasTaskNotice()) drawDot(12 + barW * 2 + barGap - 6, barY + 6);
+    drawButton("openRankFromCircle", 12 + (barW + barGap) * 2, barY, barW, 34, "好友总榜", "plain", 13);
+
     const cols = 4;
     const gap = 8;
     const cardW = (state.w - 24 - gap * 3) / 4;
-    const cardH = 92;
+    const cardH = 88;
     YYDY.WEALTH.forEach(function (item, index) {
       const col = index % cols;
       const row = Math.floor(index / cols);
       const x = 12 + col * (cardW + gap);
-      const y = state.safeTop + 96 + row * (cardH + 10);
+      const y = barY + 46 + row * (cardH + 8);
       const locked = state.money < item.min;
       fillRound(x, y, cardW, cardH, 14, locked ? "#8a6a62" : "#f3d7b0");
-      drawRankSheep(x + cardW / 2, y + 34, 46, item.id);
+      drawRankSheep(x + cardW / 2, y + 32, 44, item.id);
       ctx.fillStyle = locked ? "#f4e2b8" : "#7a1d12";
       ctx.font = "bold 12px " + FONT;
-      ctx.fillText(item.name, x + cardW / 2, y + 78);
+      ctx.fillText(item.name, x + cardW / 2, y + 72);
       if (item.id === current.id) {
         ctx.fillStyle = "#c4161c";
         ctx.font = "10px " + FONT;
-        ctx.fillText("当前", x + cardW / 2, y + 90);
+        ctx.fillText("当前", x + cardW / 2, y + 84);
       }
       if (locked) {
         ctx.fillStyle = "#f4e2b8";
@@ -1121,15 +1428,6 @@
     const item = YYDY.WEALTH.find(function (rank) { return rank.id === state.foldRankId; }) || YYDY.WEALTH[0];
     const life = YYDY.CIRCLE_LIFE[item.id] || YYDY.CIRCLE_LIFE.Y1;
     const current = YYDY.wealthOf(state.money);
-    fillRound(12, state.safeTop, 84, 32, 12, "#fff4dc");
-    ctx.fillStyle = "#7a1d12";
-    ctx.font = "bold 13px " + FONT;
-    ctx.textAlign = "center";
-    ctx.fillText("返回羊圈", 54, state.safeTop + 21);
-    addHit("backFold", 12, state.safeTop, 84, 32);
-    ctx.fillStyle = "#fff4dc";
-    ctx.font = "bold 18px " + FONT;
-    ctx.fillText(item.name + "羊圈", state.w / 2, state.safeTop + 24);
 
     ctx.save();
     ctx.beginPath();
@@ -1142,6 +1440,7 @@
     ctx.fillRect(12, y + 108, state.w - 24, 60);
     ctx.fillStyle = "#fff4dc";
     ctx.font = "bold 13px " + FONT;
+    ctx.textAlign = "center";
     ctx.fillText(item.name + "圈", state.w / 2, y + 22);
     const n = Number(String(item.id).replace("Y", "")) || 1;
     const flockCount = Math.max(4, 9 - n);
@@ -1182,7 +1481,7 @@
     wrapText(YYDY.circleLifePick(item.id, "news"), state.w - 48).forEach(function (line, i) {
       ctx.fillText(line, state.w / 2, y + 46 + i * 16);
     });
-    drawButton("bless", 36, y + 72, state.w - 72, 34, "听听本圈口彩", "gold");
+    drawButton("bless", 36, y + 72, state.w - 72, 34, "听听本圈口彩", "gold", 14);
     if (state.foldBless) {
       ctx.fillStyle = "#7a1d12";
       ctx.font = "12px " + FONT;
@@ -1199,7 +1498,8 @@
       ctx.fillText("本圈排行榜", state.w / 2, y + 28);
       ctx.fillStyle = "#7a3b22";
       ctx.font = "13px " + FONT;
-      ctx.fillText(state.rankNeedAuth ? "授权后显示微信头像和昵称" : "同意隐私保护指引后显示好友排行", state.w / 2, y + 64);
+      ctx.fillText(state.rankNeedAuth ? "授权后显示微信头像和昵称" : "同意隐私保护指引后显示好友排行（点击重试）", state.w / 2, y + 64);
+      addHit("retryRankAuth", 12, y, state.w - 24, rankH);
     }
     y += rankH + 16;
     state.foldMaxScroll = Math.max(0, y - state.h + 20);
@@ -1212,12 +1512,254 @@
       ctx.drawImage(sharedCanvas, 12, state.rankBox.y, state.w - 24, rankH);
       ctx.restore();
     }
+
+    fillRound(12, state.safeTop, 84, 32, 12, "#fff4dc");
+    ctx.fillStyle = "#7a1d12";
+    ctx.font = "bold 13px " + FONT;
+    ctx.textAlign = "center";
+    ctx.fillText("返回羊圈", 54, state.safeTop + 21);
+    addHit("backFold", 12, state.safeTop, 84, 32);
+    ctx.fillStyle = "#fff4dc";
+    ctx.font = "bold 18px " + FONT;
+    ctx.fillText(item.name + "羊圈", state.w / 2, state.safeTop + 24);
+  }
+
+  function drawRank() {
+    const current = YYDY.wealthOf(state.money);
+    fillRound(12, state.safeTop, 64, 32, 12, "#fff4dc");
+    ctx.fillStyle = "#7a1d12";
+    ctx.font = "bold 14px " + FONT;
+    ctx.textAlign = "center";
+    ctx.fillText("返回", 44, state.safeTop + 21);
+    addHit("closeRank", 12, state.safeTop, 64, 32);
+    ctx.fillStyle = "#fff4dc";
+    ctx.font = "bold 20px " + FONT;
+    ctx.fillText("好友排行榜", state.w / 2, state.safeTop + 24);
+
+    const tabY = state.safeTop + 44;
+    const tabW = (state.w - 32) / 2;
+    drawButton("tabRankAll", 12, tabY, tabW, 36, "好友总榜", state.rankMode === "all" ? "gold" : "plain", 14);
+    drawButton("tabRankCircle", 20 + tabW, tabY, tabW, 36, "本圈榜(" + current.name + ")", state.rankMode === "circle" ? "gold" : "plain", 13);
+
+    const boxY = state.safeTop + 94;
+    const boxH = rankBoxHeight();
+    fillRound(12, boxY, state.w - 24, boxH, 14, "#fff8ea");
+    state.rankBox = { x: 12, y: boxY, w: state.w - 24, h: boxH };
+    if (state.rankReady && sharedCanvas) {
+      ctx.drawImage(sharedCanvas, 12, boxY, state.w - 24, boxH);
+    } else {
+      ctx.fillStyle = "#c4161c";
+      ctx.font = "bold 16px " + FONT;
+      ctx.textAlign = "center";
+      ctx.fillText(state.rankMode === "all" ? "同玩好友总榜" : "本圈排行榜", state.w / 2, boxY + 34);
+      ctx.fillStyle = "#7a3b22";
+      ctx.font = "13px " + FONT;
+      ctx.fillText("同意隐私保护指引后显示微信好友头像和昵称", state.w / 2, boxY + 72);
+      drawButton("retryRankAuth", 48, boxY + 98, state.w - 96, 40, "点此授权查看排行", "gold", 14);
+    }
+
+    const shareY = state.h - state.safeBottom - 54;
+    drawButton("shareRank", 24, shareY, state.w - 48, 44, "邀请微信好友来比拼", "gold", 15);
+  }
+
+  function drawSignPanel() {
+    ensureDailyState();
+    ctx.fillStyle = "rgba(40, 8, 10, .6)";
+    ctx.fillRect(0, 0, state.w, state.h);
+    addHit("panelBackdrop", 0, 0, state.w, state.h);
+
+    const cardW = state.w - 28;
+    const cardH = 448;
+    const x = 14;
+    const y = Math.max(state.safeTop + 12, Math.floor((state.h - cardH) / 2));
+    fillRound(x, y, cardW, cardH, 18, "#fff8ea");
+
+    ctx.fillStyle = "#c4161c";
+    ctx.font = "bold 20px " + FONT;
+    ctx.textAlign = "center";
+    ctx.fillText("每日签到领红包", state.w / 2, y + 34);
+    fillRound(x + cardW - 38, y + 10, 28, 28, 14, "#f3d7b0");
+    ctx.fillStyle = "#7a1d12";
+    ctx.font = "bold 16px " + FONT;
+    ctx.fillText("×", x + cardW - 24, y + 29);
+    addHit("closePanel", x + cardW - 44, y + 6, 38, 36);
+
+    ctx.fillStyle = "#8a4a2a";
+    ctx.font = "12px " + FONT;
+    ctx.fillText("已累计签到 " + state.totalSignDays + " 天 · 第 7 天领大红包", state.w / 2, y + 56);
+
+    const signedToday = !canSignToday();
+    const currentIdx = signedToday ? Math.max(0, state.signCount - 1) : state.signCount;
+    const gap = 8;
+    const topW = (cardW - 28 - gap * 3) / 4;
+    for (let i = 0; i < 4; i++) {
+      const cx = x + 14 + i * (topW + gap);
+      const cy = y + 72;
+      const done = i < state.signCount;
+      const active = !signedToday && i === currentIdx;
+      fillRound(cx, cy, topW, 74, 12, active ? "#f6c453" : (done ? "#ead8ba" : "#fffdf6"));
+      if (active) {
+        ctx.strokeStyle = "#c4161c";
+        ctx.lineWidth = 2;
+        roundRect(cx, cy, topW, 74, 12);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#7a1d12";
+      ctx.font = "bold 12px " + FONT;
+      ctx.fillText("第" + (i + 1) + "天", cx + topW / 2, cy + 20);
+      ctx.fillStyle = "#c4161c";
+      ctx.font = "bold 14px " + FONT;
+      ctx.fillText("+" + YYDY.SIGN_REWARDS[i], cx + topW / 2, cy + 44);
+      ctx.fillStyle = done ? "#1f8a4c" : (active ? "#7a1d12" : "#9a7a62");
+      ctx.font = "11px " + FONT;
+      ctx.fillText(done ? "已领" : (active ? "今天领" : "待领"), cx + topW / 2, cy + 63);
+    }
+
+    const botW = (cardW - 28 - gap * 2) / 3;
+    for (let i = 4; i < 7; i++) {
+      const col = i - 4;
+      const cx = x + 14 + col * (botW + gap);
+      const cy = y + 154;
+      const done = i < state.signCount;
+      const active = !signedToday && i === currentIdx;
+      fillRound(cx, cy, botW, 78, 12, active ? "#f6c453" : (done ? "#ead8ba" : (i === 6 ? "#ffe7c2" : "#fffdf6")));
+      if (active) {
+        ctx.strokeStyle = "#c4161c";
+        ctx.lineWidth = 2;
+        roundRect(cx, cy, botW, 78, 12);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#7a1d12";
+      ctx.font = "bold 12px " + FONT;
+      ctx.fillText(i === 6 ? "第7天大红包" : ("第" + (i + 1) + "天"), cx + botW / 2, cy + 22);
+      ctx.fillStyle = "#c4161c";
+      ctx.font = "bold 15px " + FONT;
+      ctx.fillText("+" + YYDY.SIGN_REWARDS[i], cx + botW / 2, cy + 46);
+      ctx.fillStyle = done ? "#1f8a4c" : (active ? "#7a1d12" : "#9a7a62");
+      ctx.font = "11px " + FONT;
+      ctx.fillText(done ? "已领" : (active ? "今天领" : "待领"), cx + botW / 2, cy + 66);
+    }
+
+    const rank = YYDY.wealthOf(state.money);
+    const dividend = YYDY.dailyDividendOf(state.money);
+    const divCardY = y + 246;
+    fillRound(x + 14, divCardY, cardW - 28, 76, 14, "#fff2d6");
+    drawRankSheep(x + 48, divCardY + 38, 42, rank.id);
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#7a1d12";
+    ctx.font = "bold 14px " + FONT;
+    ctx.fillText("今日【" + rank.name + "】红利：+" + formatMoney(dividend), x + 80, divCardY + 31);
+    ctx.fillStyle = "#8a4a2a";
+    ctx.font = "12px " + FONT;
+    ctx.fillText("羊圈等级越高，每天上线白领越多", x + 80, divCardY + 52);
+    ctx.textAlign = "right";
+    ctx.fillStyle = canClaimDividend() ? "#c4161c" : "#1f8a4c";
+    ctx.font = "bold 12px " + FONT;
+    ctx.fillText(canClaimDividend() ? "可领" : "已领", x + cardW - 26, divCardY + 31);
+
+    let claimable = 0;
+    if (canSignToday()) claimable += YYDY.SIGN_REWARDS[Math.max(0, Math.min(6, state.signCount))] || 260;
+    if (canClaimDividend()) claimable += dividend;
+
+    if (claimable > 0) {
+      drawButton("claimSignAll", x + 18, y + 340, cardW - 36, 44, "一键领取今日 +" + formatMoney(claimable), "gold", 15);
+    } else {
+      drawButton("closePanel", x + 18, y + 340, cardW - 36, 44, "今日奖励已领完 · 明天再来", "muted", 14);
+    }
+    drawButton("closePanel", x + 18, y + 392, cardW - 36, 38, "返回", "ghost-dark", 14);
+  }
+
+  function drawTasksPanel() {
+    ensureDailyState();
+    ctx.fillStyle = "rgba(40, 8, 10, .6)";
+    ctx.fillRect(0, 0, state.w, state.h);
+    addHit("panelBackdrop", 0, 0, state.w, state.h);
+
+    const cardW = state.w - 28;
+    const cardH = 448;
+    const x = 14;
+    const y = Math.max(state.safeTop + 12, Math.floor((state.h - cardH) / 2));
+    fillRound(x, y, cardW, cardH, 18, "#fff8ea");
+
+    ctx.fillStyle = "#c4161c";
+    ctx.font = "bold 20px " + FONT;
+    ctx.textAlign = "center";
+    ctx.fillText("今日任务", state.w / 2, y + 34);
+    fillRound(x + cardW - 38, y + 10, 28, 28, 14, "#f3d7b0");
+    ctx.fillStyle = "#7a1d12";
+    ctx.font = "bold 16px " + FONT;
+    ctx.fillText("×", x + cardW - 24, y + 29);
+    addHit("closePanel", x + cardW - 44, y + 6, 38, 36);
+
+    ctx.fillStyle = "#8a4a2a";
+    ctx.font = "12px " + FONT;
+    ctx.fillText("每日零点刷新 · 完成 3 项再拿全勤红包", state.w / 2, y + 56);
+
+    YYDY.DAILY_TASKS.forEach(function (task, index) {
+      const ty = y + 72 + index * 82;
+      const prog = Math.min(task.target, taskProgress(task.id));
+      const claimed = !!(state.daily.claimed && state.daily.claimed[task.id]);
+      const ready = !claimed && prog >= task.target;
+      fillRound(x + 14, ty, cardW - 28, 72, 12, "#fff2d6");
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#7a1d12";
+      ctx.font = "bold 14px " + FONT;
+      ctx.fillText(task.title, x + 26, ty + 24);
+      ctx.fillStyle = "#c4161c";
+      ctx.font = "bold 12px " + FONT;
+      ctx.fillText("+" + task.reward, x + 26, ty + 43);
+
+      const barX = x + 74;
+      const barW = cardW - 186;
+      fillRound(barX, ty + 35, barW, 10, 5, "#ebd5b0");
+      if (prog > 0) {
+        fillRound(barX, ty + 35, Math.max(10, Math.floor(barW * (prog / task.target))), 10, 5, "#f0b429");
+      }
+      ctx.fillStyle = "#8a4a2a";
+      ctx.font = "11px " + FONT;
+      ctx.fillText(prog + "/" + task.target, barX + barW + 8, ty + 44);
+      ctx.fillText(task.desc, x + 26, ty + 62);
+
+      const bx = x + cardW - 92;
+      const by = ty + 18;
+      if (claimed) {
+        drawButton(null, bx, by, 68, 32, "已领", "muted", 12);
+      } else if (ready) {
+        drawButton("claimTask", bx, by, 68, 32, "领奖", "gold", 13);
+        state.hits[state.hits.length - 1].extra = task.id;
+      } else {
+        drawButton("goTask", bx, by, 68, 32, "去完成", "ghost-dark", 12);
+        state.hits[state.hits.length - 1].extra = task.id;
+      }
+    });
+
+    const bonusY = y + 324;
+    fillRound(x + 14, bonusY, cardW - 28, 62, 12, "#ffe5b4");
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#c4161c";
+    ctx.font = "bold 14px " + FONT;
+    ctx.fillText("今日全勤大红包：+" + YYDY.DAILY_ALL_BONUS, x + 26, bonusY + 26);
+    ctx.fillStyle = "#7a3b22";
+    ctx.font = "12px " + FONT;
+    ctx.fillText("领完上方 3 个任务即可额外领取", x + 26, bonusY + 46);
+    const doneCount = YYDY.DAILY_TASKS.filter(function (t) { return !!(state.daily.claimed && state.daily.claimed[t.id]); }).length;
+    if (state.daily.bonusClaimed) {
+      drawButton(null, x + cardW - 96, bonusY + 15, 72, 32, "已领", "muted", 12);
+    } else if (doneCount >= 3) {
+      drawButton("claimTaskBonus", x + cardW - 96, bonusY + 15, 72, 32, "领全勤", "gold", 13);
+    } else {
+      drawButton(null, x + cardW - 96, bonusY + 15, 72, 32, doneCount + "/3", "muted", 12);
+    }
+
+    drawButton("closePanel", x + 18, y + 396, cardW - 36, 38, "返回", "ghost-dark", 14);
   }
 
   function drawModal() {
     if (!state.modal) return;
     ctx.fillStyle = "rgba(40, 8, 10, .55)";
     ctx.fillRect(0, 0, state.w, state.h);
+    addHit("modalBackdrop", 0, 0, state.w, state.h);
     const cardW = state.w - 48;
     const btnH = 40;
     const btnGap = 8;
@@ -1263,19 +1805,39 @@
     });
   }
 
+  function drawToast() {
+    if (!state.toast || Date.now() > state.toastUntil) return;
+    ctx.font = "bold 14px " + FONT;
+    const tw = Math.min(state.w - 40, Math.max(160, ctx.measureText(state.toast).width + 36));
+    const tx = (state.w - tw) / 2;
+    const ty = state.safeTop + 14;
+    fillRound(tx, ty, tw, 36, 18, "#7a1d12");
+    ctx.strokeStyle = "#f6c453";
+    ctx.lineWidth = 2;
+    roundRect(tx, ty, tw, 36, 18);
+    ctx.stroke();
+    ctx.fillStyle = "#ffe7a3";
+    ctx.textAlign = "center";
+    ctx.fillText(state.toast, state.w / 2, ty + 23);
+  }
+
   function draw() {
     state.hits = [];
     drawBackground();
     if (state.scene === "start") drawStart();
     else if (state.scene === "circle") drawCircle();
     else if (state.scene === "fold") drawFold();
+    else if (state.scene === "rank") drawRank();
     else {
       drawHud();
       drawBoard();
       drawBottom();
     }
+    if (state.panel === "sign") drawSignPanel();
+    else if (state.panel === "tasks") drawTasksPanel();
     drawModal();
-    if (state.scene === "fold" && state.rankNeedAuth && !state.modal && state.rankBox) {
+    drawToast();
+    if ((state.scene === "fold" || state.scene === "rank") && state.rankNeedAuth && !state.modal && !state.panel && state.rankBox) {
       const btnY = state.rankBox.y + 88;
       if (btnY > state.safeTop + 40 && btnY + 40 < state.h) {
         showUserInfoButton(36, btnY, state.w - 72, 40);
@@ -1302,6 +1864,55 @@
 
   function handleHit(hit) {
     if (!hit) return;
+    if (hit.id === "modalBackdrop" || hit.id === "panelBackdrop") return;
+    if (hit.id === "closePanel") {
+      state.panel = null;
+      return;
+    }
+    if (hit.id === "openSign") return openSignPanel();
+    if (hit.id === "openTasks") return openTasksPanel();
+    if (hit.id === "openRank") return openRankPage("start", "all");
+    if (hit.id === "openRankFromCircle") return openRankPage("circle", "all");
+    if (hit.id === "closeRank") {
+      destroyUserInfoButton();
+      state.scene = state.rankPrevScene || "start";
+      return;
+    }
+    if (hit.id === "tabRankAll") {
+      state.rankMode = "all";
+      prepareRankAuth("all");
+      return;
+    }
+    if (hit.id === "tabRankCircle") {
+      state.rankMode = "circle";
+      prepareRankAuth("circle");
+      return;
+    }
+    if (hit.id === "retryRankAuth") {
+      prepareRankAuth(state.scene === "rank" ? state.rankMode : "circle");
+      return;
+    }
+    if (hit.id === "shareRank") {
+      const rank = YYDY.wealthOf(state.money);
+      wx.shareAppMessage({
+        title: "我在《羊羊得亿-拯救羊群》已闯到第 " + (state.levelIndex + 1) + " 关（" + rank.name + "），来比比谁先得亿！"
+      });
+      return;
+    }
+    if (hit.id === "claimSignAll") return claimSignAll();
+    if (hit.id === "claimTask") return claimTask(hit.extra);
+    if (hit.id === "claimTaskBonus") return claimTaskBonus();
+    if (hit.id === "goTask") {
+      state.panel = null;
+      if (hit.extra === "visit") return openWealth();
+      return loadLevel(state.levelIndex);
+    }
+    if (hit.id === "goHome") {
+      state.panel = null;
+      state.modal = null;
+      state.scene = "start";
+      return;
+    }
     if (hit.id === "start") return loadLevel(state.levelIndex);
     if (hit.id === "startQuiz" || hit.id === "quiz") return openQuiz();
     if (hit.id === "wealth") return openWealth();
@@ -1339,6 +1950,11 @@
     }
     if (hit.id === "bless") {
       state.foldBless = YYDY.circleLifePick(state.foldRankId, "bless");
+      ensureDailyState();
+      if (!state.daily.visitedFold) {
+        state.daily.visitedFold = true;
+        save();
+      }
       return;
     }
     if (hit.id === "restart" && state.playing) return loadLevel(state.levelIndex);
@@ -1352,6 +1968,10 @@
     if (hit.id === "next") {
       state.modal = null;
       return loadLevel(state.levelIndex);
+    }
+    if (hit.id === "winTasks") {
+      state.modal = null;
+      return openTasksPanel();
     }
     if (hit.id === "retry") {
       state.modal = null;
@@ -1375,7 +1995,7 @@
       if (hit.id === "lockedBack") state.scene = state.playing ? "play" : "start";
       return;
     }
-    if (hit.id === "quiz" && hit.extra) {
+    if (hit.id === "quizOption" && hit.extra) {
       state.quizAnswers.push(hit.extra);
       state.quizStep += 1;
       renderQuiz();
@@ -1388,7 +2008,7 @@
       state.touch = { x: t.clientX, y: t.clientY, scroll: state.foldScroll, moved: false };
     });
     wx.onTouchMove(function (ev) {
-      if (!state.touch || state.scene !== "fold" || state.modal) return;
+      if (!state.touch || state.scene !== "fold" || state.modal || state.panel) return;
       const t = ev.touches[0];
       const dy = state.touch.y - t.clientY;
       if (Math.abs(dy) > 6) state.touch.moved = true;
@@ -1410,7 +2030,12 @@
         showPrivacyModal(resolve);
       });
     }
-    if (wx.onShow) wx.onShow(resize);
+    if (wx.onShow) {
+      wx.onShow(function () {
+        resize();
+        ensureDailyState();
+      });
+    }
     if (wx.showShareMenu) wx.showShareMenu({ withShareTicket: false });
     if (wx.onShareAppMessage) {
       wx.onShareAppMessage(function () {
